@@ -97,6 +97,7 @@ sealed interface LyricsState {
     data object Idle : LyricsState
     data object Loading : LyricsState
     data object NotFound : LyricsState
+    data object Instrumental : LyricsState
     class Found(val lines: List<LrcLine>) : LyricsState
 }
 
@@ -128,8 +129,11 @@ object LyricsManager {
         _state.value = LyricsState.Loading
         job = scope.launch {
             var text = localText(track)
+            var instrumental = false
             if (text == null && !Prefs.config.value.offlineMode) {
-                text = fetchOnline(track)
+                val r = fetchEx(track)
+                text = r.text
+                instrumental = r.instrumental
                 if (text != null) {
                     runCatching { cacheFile(track).writeText(text) }
                     if (Favorites.isFav(track.key)) Favorites.saveLyrics(track.key, text)
@@ -137,7 +141,11 @@ object LyricsManager {
             }
             ensureActive()
             val lines = text?.let { Lrc.parse(it) }.orEmpty()
-            _state.value = if (lines.isEmpty()) LyricsState.NotFound else LyricsState.Found(lines)
+            _state.value = when {
+                lines.isNotEmpty() -> LyricsState.Found(lines)
+                instrumental -> LyricsState.Instrumental
+                else -> LyricsState.NotFound
+            }
         }
     }
 
@@ -155,59 +163,101 @@ object LyricsManager {
         return "${files.size} файл(ов), ${files.sumOf { it.length() } / 1024} КБ"
     }
 
-    /** Ищет синхронизированный текст на lrclib.net (учитывает ремиксы: убирает «- Remix», скобки и т.п.). */
-    fun fetchOnline(t: Track): String? {
+    class FetchResult(val text: String?, val instrumental: Boolean = false)
+
+    private fun tokens(s: String): Set<String> =
+        s.lowercase().replace(Regex("[^\\p{L}\\p{N}]+"), " ").trim().split(' ').filter { it.isNotEmpty() }.toSet()
+
+    private fun cleanTitle(s: String): String {
+        var c = s.replace(Regex("""\s*[(\[].*?[)\]]"""), "")
+        c = c.replace(
+            Regex("""\s+[-–]\s+.*(remix|mix|edit|version|remaster|live|slowed|sped|reverb|acoustic).*""", RegexOption.IGNORE_CASE),
+            ""
+        )
+        return c.trim().ifEmpty { s.trim() }
+    }
+
+    /** Названия должны совпадать почти полностью: «Running» и «Running Sky» — разные треки. */
+    private fun titleOk(want: String, got: String): Boolean {
+        val a = tokens(cleanTitle(want))
+        val b = tokens(cleanTitle(got))
+        if (a.isEmpty() || b.isEmpty()) return false
+        if (a == b) return true
+        return a.intersect(b).size.toFloat() / a.union(b).size >= 0.75f
+    }
+
+    private fun artistOk(want: String, got: String): Boolean {
+        val a = tokens(want).filter { it.length >= 2 }
+        if (a.isEmpty()) return true
+        val b = tokens(got)
+        return a.any { it in b }
+    }
+
+    fun fetchOnline(t: Track): String? = fetchEx(t).text
+
+    /**
+     * Ищет синхронизированный текст. Чужие тексты не подставляем: название и исполнитель
+     * обязаны совпасть, длительность — тоже. Инструментальные треки распознаются отдельно.
+     */
+    fun fetchEx(t: Track): FetchResult {
+        if (t.title.contains("instrumental", ignoreCase = true)) return FetchResult(null, true)
         val dur = (t.durationMs / 1000).toInt()
         var getUrl = "https://lrclib.net/api/get?track_name=${Net.enc(t.title)}&artist_name=${Net.enc(t.artist)}"
         if (t.album.isNotBlank()) getUrl += "&album_name=${Net.enc(t.album)}"
         if (dur > 0) getUrl += "&duration=$dur"
-        val exact = Net.get(getUrl)?.let { body ->
-            runCatching { JSONObject(body).optString("syncedLyrics") }.getOrNull()
+        Net.get(getUrl)?.let { body ->
+            val o = runCatching { JSONObject(body) }.getOrNull()
+            if (o != null && titleOk(t.title, o.optString("trackName", t.title)) &&
+                artistOk(t.artist, o.optString("artistName", t.artist))
+            ) {
+                if (o.optBoolean("instrumental")) return FetchResult(null, true)
+                val s = o.optString("syncedLyrics")
+                if (s.isNotBlank() && s != "null") return FetchResult(s)
+            }
         }
-        if (!exact.isNullOrBlank() && exact != "null") return exact
 
-        var clean = t.title.replace(Regex("""\s*[(\[].*?[)\]]"""), "")
-        clean = clean.replace(
-            Regex("""\s+[-–]\s+.*(remix|mix|edit|version|remaster|live|slowed|sped|reverb|acoustic).*""", RegexOption.IGNORE_CASE),
-            ""
-        ).trim().ifEmpty { t.title }
+        val clean = cleanTitle(t.title)
+        val cleanTokens = tokens(clean)
         val urls = listOf(
             "https://lrclib.net/api/search?track_name=${Net.enc(clean)}&artist_name=${Net.enc(t.artist)}",
-            "https://lrclib.net/api/search?q=${Net.enc(t.artist + " " + clean)}",
-            "https://lrclib.net/api/search?q=${Net.enc(clean)}"
+            "https://lrclib.net/api/search?q=${Net.enc(t.artist + " " + clean)}"
         )
-        var loose: String? = null
-        var looseDiff = Int.MAX_VALUE
+        var best: String? = null
+        var bestDiff = Int.MAX_VALUE
+        var instrumental = false
         for (url in urls) {
             val body = Net.get(url) ?: continue
             val arr = runCatching { JSONArray(body) }.getOrNull() ?: continue
-            var best: String? = null
-            var bestDiff = Int.MAX_VALUE
             for (i in 0 until arr.length()) {
                 val o = arr.optJSONObject(i) ?: continue
+                val name = o.optString("trackName")
+                if (!titleOk(clean, name) || !artistOk(t.artist, o.optString("artistName"))) continue
+                val cd = o.optInt("duration")
+                val diff = if (dur > 0 && cd > 0) abs(cd - dur) else 0
+                // ремикс/другая версия того же трека может отличаться по длине, остальное — нет
+                val limit = if (tokens(cleanTitle(name)) == cleanTokens) 45 else 8
+                if (diff > limit) continue
+                if (o.optBoolean("instrumental")) {
+                    if (diff <= 8) instrumental = true
+                    continue
+                }
                 val s = o.optString("syncedLyrics")
                 if (s.isBlank() || s == "null") continue
-                val diff = if (dur > 0) abs(o.optInt("duration") - dur) else 0
                 if (diff < bestDiff) {
                     bestDiff = diff
                     best = s
                 }
             }
-            if (best != null && (dur <= 0 || bestDiff <= 15)) return best
-            if (best != null && bestDiff < looseDiff) {
-                loose = best
-                looseDiff = bestDiff
-            }
+            if (best != null && bestDiff <= 8) break
         }
-        // ремикс с другой длиной: берём ближайший по длине, тайминг можно подвинуть ползунком «Синхронизация»
-        if (loose != null && looseDiff <= 90) return loose
-        // запасной источник
-        return fetchNetease(t, clean)
+        if (best != null) return FetchResult(best)
+        if (instrumental) return FetchResult(null, true)
+        return FetchResult(fetchNetease(t, clean))
     }
 
     private val neteaseHeaders = mapOf("Referer" to "https://music.163.com/", "Cookie" to "appver=2.0.2; os=pc")
 
-    /** Запасной поиск синхронизированного текста (NetEase) — если на lrclib трека нет. */
+    /** Запасной источник (NetEase) — с теми же строгими проверками. */
     private fun fetchNetease(t: Track, clean: String): String? {
         return try {
             val q = Net.enc(t.artist + " " + clean)
@@ -217,20 +267,27 @@ object LyricsManager {
             ) ?: return null
             val songs = JSONObject(body).optJSONObject("result")?.optJSONArray("songs") ?: return null
             val dur = (t.durationMs / 1000).toInt()
-            val cl = clean.lowercase()
+            val cleanTokens = tokens(clean)
             var bestId = -1L
             var bestDiff = Int.MAX_VALUE
             for (i in 0 until songs.length()) {
                 val o = songs.optJSONObject(i) ?: continue
-                val name = o.optString("name").lowercase()
-                if (!(name.contains(cl) || cl.contains(name))) continue
-                val diff = if (dur > 0) abs(o.optInt("duration") / 1000 - dur) else 0
+                val name = o.optString("name")
+                if (!titleOk(clean, name)) continue
+                val artists = o.optJSONArray("artists")
+                val names = StringBuilder()
+                if (artists != null) for (k in 0 until artists.length()) names.append(artists.optJSONObject(k)?.optString("name")).append(' ')
+                if (!artistOk(t.artist, names.toString())) continue
+                val cd = o.optInt("duration") / 1000
+                val diff = if (dur > 0 && cd > 0) abs(cd - dur) else 0
+                val limit = if (tokens(cleanTitle(name)) == cleanTokens) 45 else 8
+                if (diff > limit) continue
                 if (diff < bestDiff) {
                     bestDiff = diff
                     bestId = o.optLong("id")
                 }
             }
-            if (bestId < 0 || (dur > 0 && bestDiff > 20)) return null
+            if (bestId < 0) return null
             val lb = Net.get("https://music.163.com/api/song/lyric?id=$bestId&lv=1&kv=1&tv=-1", neteaseHeaders)
                 ?: return null
             val lrc = JSONObject(lb).optJSONObject("lrc")?.optString("lyric")

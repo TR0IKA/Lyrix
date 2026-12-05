@@ -8,5 +8,6 @@ class LyrixApp : Application() {
         Prefs.init(this)
         Favorites.init(this)
         Library.init()
+        Sp.setAccent(Prefs.config.value.appAccent)
     }
 }

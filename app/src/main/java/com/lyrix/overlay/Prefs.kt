@@ -22,7 +22,7 @@ data class Config(
     // караоке: цвет подсветки
     val hiMode: Int = 1,
     val hiColor: Int = 0xFFFFE066.toInt(),
-    val kDim: Float = 0.55f,
+    val kDim: Float = 0.75f,
     val kWordSnap: Boolean = false,
     val textSizeSp: Float = 28f,
     val verticalPos: Float = 0.78f,
@@ -40,6 +40,28 @@ data class Config(
     val bdAlpha: Float = 0.45f,
     // офлайн-режим: ничего не качать из интернета
     val offlineMode: Boolean = false,
+    // типографика
+    val textBold: Boolean = true,
+    val textItalic: Boolean = false,
+    val textCaps: Boolean = false,
+    val letterSpacing: Float = 0f,
+    val lineSpacing: Float = 1.05f,
+    val textAlign: Int = 1, // 0 слева, 1 по центру, 2 справа
+    val sideMargin: Float = 0.06f,
+    val shadow: Float = 0.7f,
+    val outlineW: Float = 0f,
+    val outlineColor: Int = 0xFF000000.toInt(),
+    val nextScale: Float = 0.62f,
+    val nextAlpha: Float = 0.7f,
+    val animFade: Boolean = true,
+    val bdRadius: Int = 18,
+    // плеер-виджет
+    val playerScale: Float = 1f,
+    val playerAlpha: Float = 1f,
+    val playerSeek: Boolean = true,
+    // вид приложения
+    val appAccent: Int = 0,
+    val starsOn: Boolean = true,
     val popupTilt: Boolean = true,
     val wheelRows: Int = 5,
     val wheelSpread: Float = 0.14f,
@@ -85,6 +107,25 @@ fun Config.toJson(export: Boolean): JSONObject {
     o.put("bdColor", bdColor)
     o.put("bdAlpha", bdAlpha.toDouble())
     o.put("offlineMode", offlineMode)
+    o.put("textBold", textBold)
+    o.put("textItalic", textItalic)
+    o.put("textCaps", textCaps)
+    o.put("letterSpacing", letterSpacing.toDouble())
+    o.put("lineSpacing", lineSpacing.toDouble())
+    o.put("textAlign", textAlign)
+    o.put("sideMargin", sideMargin.toDouble())
+    o.put("shadow", shadow.toDouble())
+    o.put("outlineW", outlineW.toDouble())
+    o.put("outlineColor", outlineColor)
+    o.put("nextScale", nextScale.toDouble())
+    o.put("nextAlpha", nextAlpha.toDouble())
+    o.put("animFade", animFade)
+    o.put("bdRadius", bdRadius)
+    o.put("playerScale", playerScale.toDouble())
+    o.put("playerAlpha", playerAlpha.toDouble())
+    o.put("playerSeek", playerSeek)
+    o.put("appAccent", appAccent)
+    o.put("starsOn", starsOn)
     o.put("popupTilt", popupTilt)
     o.put("wheelRows", wheelRows)
     o.put("wheelSpread", wheelSpread.toDouble())
@@ -148,6 +189,25 @@ fun configFromJson(o: JSONObject, b: Config, local: Boolean): Config {
         bdColor = o.optInt("bdColor", b.bdColor),
         bdAlpha = f("bdAlpha", b.bdAlpha).coerceIn(0f, 1f),
         offlineMode = o.optBoolean("offlineMode", b.offlineMode),
+        textBold = o.optBoolean("textBold", b.textBold),
+        textItalic = o.optBoolean("textItalic", b.textItalic),
+        textCaps = o.optBoolean("textCaps", b.textCaps),
+        letterSpacing = f("letterSpacing", b.letterSpacing).coerceIn(-0.05f, 0.4f),
+        lineSpacing = f("lineSpacing", b.lineSpacing).coerceIn(0.8f, 1.8f),
+        textAlign = o.optInt("textAlign", b.textAlign).coerceIn(0, 2),
+        sideMargin = f("sideMargin", b.sideMargin).coerceIn(0.0f, 0.35f),
+        shadow = f("shadow", b.shadow).coerceIn(0f, 1f),
+        outlineW = f("outlineW", b.outlineW).coerceIn(0f, 6f),
+        outlineColor = o.optInt("outlineColor", b.outlineColor),
+        nextScale = f("nextScale", b.nextScale).coerceIn(0.3f, 1f),
+        nextAlpha = f("nextAlpha", b.nextAlpha).coerceIn(0.1f, 1f),
+        animFade = o.optBoolean("animFade", b.animFade),
+        bdRadius = o.optInt("bdRadius", b.bdRadius).coerceIn(0, 48),
+        playerScale = f("playerScale", b.playerScale).coerceIn(0.7f, 1.6f),
+        playerAlpha = f("playerAlpha", b.playerAlpha).coerceIn(0.3f, 1f),
+        playerSeek = o.optBoolean("playerSeek", b.playerSeek),
+        appAccent = o.optInt("appAccent", b.appAccent).coerceIn(0, 4),
+        starsOn = o.optBoolean("starsOn", b.starsOn),
         popupTilt = o.optBoolean("popupTilt", b.popupTilt),
         wheelRows = o.optInt("wheelRows", b.wheelRows).coerceIn(3, 9),
         wheelSpread = f("wheelSpread", b.wheelSpread).coerceIn(0f, 0.3f),
@@ -156,7 +216,7 @@ fun configFromJson(o: JSONObject, b: Config, local: Boolean): Config {
         offsetMs = o.optInt("offsetMs", b.offsetMs).coerceIn(-5000, 5000),
         frames = frames,
         bubbleShow = o.optBoolean("bubbleShow", b.bubbleShow),
-        bubbleMode = o.optInt("bubbleMode", b.bubbleMode).coerceIn(0, 1),
+        bubbleMode = o.optInt("bubbleMode", b.bubbleMode).coerceIn(0, 2),
         bubbleIcon = o.optString("bubbleIcon", b.bubbleIcon),
         bubbleSize = o.optInt("bubbleSize", b.bubbleSize).coerceIn(36, 110),
         bubbleOpensMenu = o.optBoolean("bubbleOpensMenu", b.bubbleOpensMenu),

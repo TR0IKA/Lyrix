@@ -49,6 +49,7 @@ private fun buildReport(ctx: android.content.Context, perms: PermState): String 
         is LyricsState.Found -> "найден, ${ls.lines.size} строк"
         LyricsState.Loading -> "загрузка"
         LyricsState.NotFound -> "не найден"
+        LyricsState.Instrumental -> "инструментал"
         LyricsState.Idle -> "—"
     })
     sb.appendLine("Кэш текстов: ${LyricsManager.cacheInfo()}")

@@ -1,5 +1,7 @@
 package com.lyrix.overlay
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Bitmap
@@ -93,6 +95,13 @@ class LyricsView(ctx: Context) : View(ctx) {
             progress = it.animatedValue as Float
             invalidate()
         }
+        // в конце анимации текст строго непрозрачный
+        addListener(object : AnimatorListenerAdapter() {
+            override fun onAnimationEnd(animation: Animator) {
+                progress = 1f
+                invalidate()
+            }
+        })
     }
 
     // подложка
@@ -134,16 +143,23 @@ class LyricsView(ctx: Context) : View(ctx) {
     fun applyConfig(c: Config, tf: Typeface?) {
         val styleChanged = c.subStyle != cfg.subStyle
         cfg = c
-        val t = tf ?: Typeface.DEFAULT_BOLD
+        val style = when {
+            c.textBold && c.textItalic -> Typeface.BOLD_ITALIC
+            c.textBold -> Typeface.BOLD
+            c.textItalic -> Typeface.ITALIC
+            else -> Typeface.NORMAL
+        }
+        val t = Typeface.create(tf ?: Typeface.DEFAULT, style)
         for (p in arrayOf(curPaint, hiPaint, nextPaint, wheelPaint)) {
             p.typeface = t
-            p.setShadowLayer(6 * dp, 0f, 2 * dp, 0xB3000000.toInt())
+            p.letterSpacing = c.letterSpacing
+            applyShadow(p)
         }
         val sz = sp(c.textSizeSp)
         curPaint.textSize = sz
         hiPaint.textSize = sz
         wheelPaint.textSize = sz
-        nextPaint.textSize = sp(c.textSizeSp * 0.62f)
+        nextPaint.textSize = sp(c.textSizeSp * c.nextScale)
         refreshColors()
         rebuild()
         if (styleChanged) {
@@ -205,10 +221,21 @@ class LyricsView(ctx: Context) : View(ctx) {
 
     // ------------------------------------------------------------------ внутреннее
 
+    private fun applyShadow(p: TextPaint) {
+        if (cfg.shadow <= 0.01f) {
+            p.clearShadowLayer()
+        } else {
+            p.setShadowLayer(6 * dp * (0.4f + cfg.shadow * 0.8f), 0f, 2 * dp, withAlpha(Color.BLACK, 0.35f + 0.65f * cfg.shadow))
+        }
+    }
+
+    private fun caps(s: String) = if (cfg.textCaps) s.uppercase() else s
+
     private fun refreshColors() {
-        curPaint.color = if (cfg.subStyle == 1) withAlpha(mainColor, cfg.kDim) else mainColor
-        hiPaint.color = hiColor
-        nextPaint.color = withAlpha(mainColor, 0.62f)
+        // основной текст всегда непрозрачный (alpha = 255), прозрачность задаётся только настройками
+        curPaint.color = if (cfg.subStyle == 1) withAlpha(mainColor, cfg.kDim) else (mainColor or 0xFF000000.toInt())
+        hiPaint.color = hiColor or 0xFF000000.toInt()
+        nextPaint.color = withAlpha(mainColor, cfg.nextAlpha)
         invalidate()
     }
 
@@ -216,18 +243,23 @@ class LyricsView(ctx: Context) : View(ctx) {
 
     private fun layoutOf(text: String, p: TextPaint, wFrac: Float = 1f, maxLines: Int = 0): StaticLayout? {
         if (text.isBlank() || width <= 0) return null
-        val w = ((width - 48 * dp) * wFrac).toInt().coerceAtLeast(100)
+        val w = (width * (1f - 2f * cfg.sideMargin) * wFrac).toInt().coerceAtLeast(100)
+        val al = if (cfg.subStyle == 2) Layout.Alignment.ALIGN_CENTER else when (cfg.textAlign) {
+            0 -> Layout.Alignment.ALIGN_NORMAL
+            2 -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_CENTER
+        }
         val b = StaticLayout.Builder.obtain(text, 0, text.length, p, w)
-            .setAlignment(Layout.Alignment.ALIGN_CENTER)
-            .setLineSpacing(0f, 1.05f)
+            .setAlignment(al)
+            .setLineSpacing(0f, cfg.lineSpacing)
         if (maxLines > 0) b.setMaxLines(maxLines).setEllipsize(TextUtils.TruncateAt.END)
         return b.build()
     }
 
     private fun buildCurrent() {
         val idx = curIdx
-        cur = if (idx in lines.indices) lines[idx].text else ""
-        next = if (cur.isBlank() || !cfg.showNext) "" else lines.getOrNull(idx + 1)?.text.orEmpty()
+        cur = caps(if (idx in lines.indices) lines[idx].text else "")
+        next = if (cur.isBlank() || !cfg.showNext) "" else caps(lines.getOrNull(idx + 1)?.text.orEmpty())
         curLayout = layoutOf(cur, curPaint, popFrac())
         curHiLayout = layoutOf(cur, hiPaint, popFrac())
         nextLayout = layoutOf(next, nextPaint)
@@ -291,7 +323,7 @@ class LyricsView(ctx: Context) : View(ctx) {
 
     private fun enterTf(p: Float): Tf {
         val a = p.coerceIn(0f, 1f)
-        val t = Tf(alpha = a)
+        val t = Tf(alpha = if (cfg.animFade) a else 1f)
         val tr = 34 * dp
         val x = 90 * dp
         when (cfg.anim) {
@@ -303,7 +335,7 @@ class LyricsView(ctx: Context) : View(ctx) {
             6 -> { val s = 1.6f - 0.6f * p; t.sx = s; t.sy = s }
             7 -> { val s = 0.5f + 0.5f * p; t.sx = s; t.sy = s }
             8 -> { t.rot = -14f * (1f - p); t.dy = (1f - p) * tr * 0.6f }
-            9 -> { t.reveal = a; t.alpha = minOf(1f, a * 8f) }
+            9 -> { t.reveal = a; t.alpha = if (cfg.animFade) minOf(1f, a * 8f) else 1f }
             10 -> t.glow = 1f - a
             11 -> t.sy = a.coerceAtLeast(0.02f)
         }
@@ -356,6 +388,22 @@ class LyricsView(ctx: Context) : View(ctx) {
         return path
     }
 
+    /** Контур вокруг букв: сначала обводка, потом поверх обычный текст. */
+    private fun drawOutline(c: Canvas, l: StaticLayout) {
+        if (cfg.outlineW <= 0.1f) return
+        val p = l.paint
+        val oc = p.color
+        p.style = Paint.Style.STROKE
+        p.strokeWidth = cfg.outlineW * dp * 2f
+        p.strokeJoin = Paint.Join.ROUND
+        p.color = cfg.outlineColor or 0xFF000000.toInt()
+        p.clearShadowLayer()
+        l.draw(c)
+        p.style = Paint.Style.FILL
+        p.color = oc
+        applyShadow(p)
+    }
+
     private fun drawTf(
         c: Canvas, l: StaticLayout, cx: Float, cy: Float, t: Tf,
         hi: StaticLayout?, h: Float, extraRot: Float = 0f
@@ -365,7 +413,7 @@ class LyricsView(ctx: Context) : View(ctx) {
         val w = l.width.toFloat()
         val hh = l.height.toFloat()
         val margin = 170 * dp
-        val count = if (alpha < 0.99f)
+        val count = if (alpha < 0.995f)
             c.saveLayerAlpha(cx - w * 0.9f - margin, cy - hh - margin, cx + w * 0.9f + margin, cy + hh + margin, (alpha * 255).toInt())
         else c.save()
         c.translate(cx + t.dx, cy + t.dy)
@@ -374,6 +422,7 @@ class LyricsView(ctx: Context) : View(ctx) {
         c.translate(-w / 2f, -hh / 2f)
         if (t.reveal < 0.999f) c.clipPath(highlightPath(l, t.reveal * l.text.length))
         val gp = l.paint
+        drawOutline(c, l)
         if (t.glow > 0.01f) gp.setShadowLayer((8 + 30 * t.glow) * dp, 0f, 0f, withAlpha(gp.color, 0.9f) or 0xE6000000.toInt())
         l.draw(c)
         if (hi != null && h > 0f) {
@@ -382,7 +431,7 @@ class LyricsView(ctx: Context) : View(ctx) {
             hi.draw(c)
             c.restore()
         }
-        if (t.glow > 0.01f) gp.setShadowLayer(6 * dp, 0f, 2 * dp, 0xB3000000.toInt())
+        if (t.glow > 0.01f) applyShadow(gp)
         c.restoreToCount(count)
     }
 
@@ -515,7 +564,14 @@ class LyricsView(ctx: Context) : View(ctx) {
                     val nl = nextLayout
                     val tw = max(textW(l), if (nl != null) textW(nl) else 0f)
                     val bottom = if (nl != null) baseY + l.height / 2f + 14 * dp + nl.height else baseY + l.height / 2f
-                    out.set(w / 2f - tw / 2f, baseY - l.height / 2f, w / 2f + tw / 2f, bottom)
+                    val lw = l.width.toFloat()
+                    val boxL = w / 2f - lw / 2f
+                    val left = when (cfg.textAlign) {
+                        0 -> boxL
+                        2 -> boxL + lw - tw
+                        else -> w / 2f - tw / 2f
+                    }
+                    out.set(left, baseY - l.height / 2f, left + tw, bottom)
                     true
                 }
             }
@@ -569,7 +625,7 @@ class LyricsView(ctx: Context) : View(ctx) {
                 bdPaint.color = bdColor or 0xFF000000.toInt()
                 bdPaint.alpha = a
             }
-            c.drawRoundRect(bdRect, 18 * dp, 18 * dp, bdPaint)
+            c.drawRoundRect(bdRect, cfg.bdRadius * dp, cfg.bdRadius * dp, bdPaint)
         }
         if (moving) postInvalidateOnAnimation()
     }
@@ -581,7 +637,7 @@ class LyricsView(ctx: Context) : View(ctx) {
         val a = p.coerceIn(0f, 1f)
         val curH = curLayout?.height ?: 0
         oldLayout?.let {
-            if (a < 1f) drawTf(c, if (karaoke) (oldHiLayout ?: it) else it, cx, baseY, exitTf(a), null, 0f)
+            if (a < 1f && cfg.animFade) drawTf(c, if (karaoke) (oldHiLayout ?: it) else it, cx, baseY, exitTf(a), null, 0f)
         }
         curLayout?.let {
             drawTf(c, it, cx, baseY, enterTf(p), if (karaoke) curHiLayout else null, hp)
@@ -595,7 +651,7 @@ class LyricsView(ctx: Context) : View(ctx) {
     private fun drawPopup(c: Canvas) {
         val p = progress
         val a = p.coerceIn(0f, 1f)
-        oldLayout?.let { if (a < 1f) drawTf(c, it, oldX, oldY, exitTf(a), null, 0f, oldRot) }
+        oldLayout?.let { if (a < 1f && cfg.animFade) drawTf(c, it, oldX, oldY, exitTf(a), null, 0f, oldRot) }
         curLayout?.let { drawTf(c, it, popX, popY, enterTf(p), null, 0f, popRot) }
     }
 
@@ -641,7 +697,7 @@ class LyricsView(ctx: Context) : View(ctx) {
     private fun wheelLayout(k: Int): StaticLayout? {
         wheelCache.get(k)?.let { return it }
         if (k !in lines.indices) return null
-        val txt = lines[k].text.ifBlank { "♪" }
+        val txt = caps(lines[k].text.ifBlank { "♪" })
         val l = layoutOf(txt, wheelPaint, 1f, 2) ?: return null
         wheelCache.put(k, l)
         return l

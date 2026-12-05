@@ -60,6 +60,7 @@ class OverlayService : Service() {
     private var lyricsView: LyricsView? = null
     private var lyricsLp: WindowManager.LayoutParams? = null
     private var bubble: BubbleView? = null
+    private var playerCard: PlayerCardView? = null
     private var editing = false
 
     private var rawLines: List<LrcLine> = emptyList()
@@ -268,8 +269,7 @@ class OverlayService : Service() {
         if (c.splitWords != lastSplit) applyLines()
         lyricsView?.applyConfig(c, tf)
         updateColors()
-        if (c.bubbleShow && bubble == null && !editing) addBubble(c)
-        else if (!c.bubbleShow && bubble != null) removeBubble()
+        syncWidget(c)
     }
 
     private fun resolve(mode: Int, custom: Int) = when (mode) {
@@ -294,7 +294,54 @@ class OverlayService : Service() {
     // ---------------------------------------------------------------- кнопка
     private fun bindBubble() {
         val s = NowPlaying.state.value
-        bubble?.bind(Prefs.config.value, s.track, s.playing, accent())
+        val c = Prefs.config.value
+        bubble?.bind(c, s.track, s.playing, accent())
+        playerCard?.let {
+            it.alpha = c.playerAlpha
+            it.bind(c, s.track, s.playing, accent())
+        }
+    }
+
+    /** Кнопка (иконка/обложка) или плеер — в зависимости от режима. */
+    private fun syncWidget(c: Config) {
+        val wantPlayer = c.bubbleShow && c.bubbleMode == 2 && !editing
+        val wantBubble = c.bubbleShow && c.bubbleMode != 2 && !editing
+        if (wantBubble && bubble == null) addBubble(c) else if (!wantBubble && bubble != null) removeBubble()
+        if (wantPlayer && playerCard == null) addPlayer(c) else if (!wantPlayer && playerCard != null) removePlayer()
+    }
+
+    private fun addPlayer(c: Config) {
+        val d = resources.displayMetrics.density
+        val p = PlayerCardView(this)
+        val lp = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT
+        )
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.x = if (c.bubbleX >= 0) c.bubbleX else (12 * d).toInt()
+        lp.y = if (c.bubbleY >= 0) c.bubbleY else (140 * d).toInt()
+        p.wm = wm
+        p.lp = lp
+        p.onMoved = { x, y -> Prefs.update { it.copy(bubbleX = x, bubbleY = y) } }
+        p.onMenu = { toggleMenu() }
+        try {
+            wm.addView(p, lp)
+        } catch (e: Exception) {
+            return
+        }
+        playerCard = p
+        p.animateIn()
+        bindBubble()
+    }
+
+    private fun removePlayer() {
+        playerCard?.let { runCatching { wm.removeView(it) } }
+        playerCard = null
     }
 
     private fun addBubble(c: Config) {
@@ -351,6 +398,7 @@ class OverlayService : Service() {
         lp.flags = lp.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         runCatching { wm.updateViewLayout(lv, lp) }
         bubble?.visibility = View.GONE
+        playerCard?.visibility = View.GONE
         lv.enterEdit(Prefs.config.value.frames) { frames ->
             Prefs.update { it.copy(frames = frames) }
             exitEdit()
@@ -364,9 +412,9 @@ class OverlayService : Service() {
         lp.flags = lp.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         runCatching { wm.updateViewLayout(lv, lp) }
         val c = Prefs.config.value
-        if (c.bubbleShow) {
-            if (bubble == null) addBubble(c) else bubble?.visibility = View.VISIBLE
-        }
+        bubble?.visibility = View.VISIBLE
+        playerCard?.visibility = View.VISIBLE
+        syncWidget(c)
     }
 
     override fun onDestroy() {
@@ -375,6 +423,7 @@ class OverlayService : Service() {
         if (lyricsView != null) {
             lyricsView?.let { runCatching { wm.removeView(it) } }
             removeBubble()
+            removePlayer()
         }
         lyricsView = null
         LyricsManager.reset()
